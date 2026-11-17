@@ -282,7 +282,8 @@ def task_aero_split(cfg, track_path, level, coarse, out_dir, log=print, objectiv
 
 def task_auto_aero(cfg, track_path, level, coarse, out_dir, log=print, objective="endurance_time", distance_km=22.0,
                    understeer=(1.0, 1.3), fixed=None, design_bounds=None, options=True, max_evals=300, max_vars=24,
-                   min_clearance_mm=None, cooling_margin_kW=None, dry_run=False, auto_evals=None, **_) -> TaskResult:
+                   min_clearance_mm=None, cooling_margin_kW=None, dry_run=False, auto_evals=None,
+                   max_stall_ratio=None, screen_tol=0.02, polish_evals=60, **_) -> TaskResult:
     """Every aero parameter / option except the kept ones (``fixed`` patterns + ``aero.design.fixed``)."""
     from .analysis.auto_aero import auto_aero
     from .analysis.design_space import design_space
@@ -303,9 +304,11 @@ def task_auto_aero(cfg, track_path, level, coarse, out_dir, log=print, objective
         constraints["min_clearance_mm"] = min_clearance_mm
     if cooling_margin_kW is not None:
         constraints["cooling_margin_kW"] = cooling_margin_kW
+    if max_stall_ratio is not None:
+        constraints["max_stall_ratio"] = max_stall_ratio
     res = auto_aero(cfg, spec, cfg.get("_base_dir", "."), constraints, fixed, design_bounds, options,
                     auto_evals or max_evals,
-                    max_vars, progress=log)
+                    max_vars, screen_tol=screen_tol, progress=log, polish_evals=polish_evals)
     plotting.plot_auto_aero(res, out_dir / "auto_aero.png")
     dump_config(res.best_cfg, out_dir / "optimized_vehicle.yaml")
     i, b = res.initial_eval, res.best_eval

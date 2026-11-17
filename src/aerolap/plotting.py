@@ -568,13 +568,14 @@ def plot_section_rank(rk, path):
 def plot_auto_aero(res, path):
     """Search history (penalised objective per evaluation, by stage) and what each free variable is worth."""
     fig, (a1, a2) = plt.subplots(1, 2, figsize=(14, 5), gridspec_kw={"width_ratios": [1.2, 1]})
-    colors = {"start": "k", "options": "tab:purple", "screen": "tab:orange", "search": "tab:blue"}
+    colors = {"start": "k", "options": "tab:purple", "screen": "tab:orange", "search": "tab:blue",
+              "polish": "tab:red"}
     h = res.history
     for stage, c in colors.items():
         pts = [(n, v, ok) for n, s, v, _t, ok in h if s == stage and np.isfinite(v)]
         if pts:
             n, v, ok = (np.array(x) for x in zip(*pts))
-            a1.plot(n[ok], v[ok], "o", ms=3, color=c, label=stage)
+            a1.plot(n[ok], v[ok], "o", ms=3, color=c, label=stage + (" (fine envelope)" if stage == "polish" else ""))
             a1.plot(n[~ok], v[~ok], "x", ms=4, color=c)
     best, run = [], np.inf
     for n, _s, v, t, ok in h:
@@ -588,10 +589,13 @@ def plot_auto_aero(res, path):
     a1.set_title("search history (x = constraint violated)")
     a1.grid(alpha=0.3)
     a1.legend(fontsize=8)
-    scr = sorted(res.screen, key=lambda s: abs(s.delta))[-20:]
+    def _worth(s):  # objective alone (the penalty of a start car that violates a constraint would dominate)
+        return s.delta_obj if np.isfinite(getattr(s, "delta_obj", np.nan)) else s.delta
+
+    scr = sorted(res.screen, key=lambda s: abs(_worth(s)))[-20:]
     if scr:
         y = np.arange(len(scr))
-        a2.barh(y, [s.delta for s in scr], color=["tab:blue" if s.used else "0.7" for s in scr])
+        a2.barh(y, [_worth(s) for s in scr], color=["tab:blue" if s.used else "0.7" for s in scr])
         a2.set_yticks(y, [f"{s.var.name} ({s.step:+.3g} {s.var.unit})" for s in scr], fontsize=7)
         a2.axvline(0, color="k", lw=0.8)
         a2.set_xlabel(f"objective change for one step [{res.unit}] (< 0 = better)")

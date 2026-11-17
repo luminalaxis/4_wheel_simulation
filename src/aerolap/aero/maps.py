@@ -283,6 +283,15 @@ class AeroModel:
             f, r, d = f + cf, r + cr, d + cd
         return f, r, d
 
+    def device_clearance(self, rh_f_mm, rh_r_mm, roll_deg):
+        """Ground clearance of the lowest wing point (heave, pitch and roll at the wing), mm; inf without wings."""
+        out = np.inf
+        for c in self.components:
+            dev = getattr(c, "dev", None)
+            if dev is not None and hasattr(dev, "lowest_point_mm"):
+                out = np.minimum(out, dev.lowest_point_mm(self.geometry, rh_f_mm, rh_r_mm, roll_deg))
+        return out
+
     def mode_index(self, name: str | None, fallback: int) -> int:
         if name is None:
             return fallback

@@ -502,7 +502,7 @@ class TransientSolver:
             rec["yaw"].append(beta)
             rec["pitch"].append(((rh_r - car.rear.static_ride_height)
                                  - (rh_f - car.front.static_ride_height)) / car.L)
-            rec["clearance"].append(min(rh_f, rh_r) - car.floor_half_width * math.sin(abs(phi)))
+            rec["clearance"].append(float(car.ground_clearance(rh_f, rh_r, phi)[0]))
             rec["cla_f"].append(cla_f)
             rec["cla_r"].append(cla_r)
             rec["cda"].append(cda)

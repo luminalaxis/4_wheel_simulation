@@ -252,8 +252,8 @@ class QSSSolver:
 
         n = len(v)
         ch: dict[str, np.ndarray] = {}
-        names = ["rh_front_mm", "rh_rear_mm", "clearance_mm", "roll_deg", "pitch_deg", "yaw_deg",
-                 "steer_deg", "understeer_deg", "cla_front", "cla_rear", "cla", "cda", "cop_front",
+        names = ["rh_front_mm", "rh_rear_mm", "clearance_mm", "wing_clearance_mm", "roll_deg", "pitch_deg",
+                 "yaw_deg", "steer_deg", "understeer_deg", "cla_front", "cla_rear", "cla", "cda", "cop_front",
                  "downforce_N", "drag_N", "fz_fl_N", "fz_fr_N", "fz_rl_N", "fz_rr_N",
                  "camber_fl_deg", "camber_fr_deg", "camber_rl_deg", "camber_rr_deg",
                  "u_front", "u_rear", "u_power", "understeer_index", "drive_force_N", "brake_force_N",
@@ -274,6 +274,7 @@ class QSSSolver:
             ch["rh_front_mm"][sel] = st.rh_f * 1000.0
             ch["rh_rear_mm"][sel] = st.rh_r * 1000.0
             ch["clearance_mm"][sel] = st.clearance * 1000.0
+            ch["wing_clearance_mm"][sel] = st.wing_clearance * 1000.0
             ch["roll_deg"][sel] = np.degrees(st.roll) * np.where(lf, 1.0, -1.0)
             ch["pitch_deg"][sel] = np.degrees(st.pitch)
             ch["yaw_deg"][sel] = np.degrees(st.yaw) * np.where(lf, 1.0, -1.0)

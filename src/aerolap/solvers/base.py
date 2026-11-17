@@ -65,6 +65,9 @@ class LapResult:
         }
         if "clearance_mm" in ch:
             out["min_clearance_mm"] = float(np.nanmin(ch["clearance_mm"]))
+        if "wing_clearance_mm" in ch and np.isfinite(ch["wing_clearance_mm"]).any():
+            out["min_wing_clearance_mm"] = float(np.nanmin(np.where(np.isfinite(ch["wing_clearance_mm"]),
+                                                                     ch["wing_clearance_mm"], np.nan)))
         if "roll_deg" in ch:
             out["max_roll_deg"] = float(np.nanmax(np.abs(ch["roll_deg"])))
         if "yaw_deg" in ch:

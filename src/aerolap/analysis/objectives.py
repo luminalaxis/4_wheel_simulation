@@ -28,6 +28,11 @@ index, 0.1 Hz ride frequency; the penalty is ``penalty_weight * sum(violation^2)
       margin_kWh: 0.2             # reserve kept unused (normalised per 0.1 kWh)
     cooling_margin_kW: 0          # sidepod radiators must reject the lap-average powertrain heat
                                   # + this margin (lap_time / endurance_time; normalised per 0.5 kW)
+    max_stall_ratio: 1.0          # every wing element below its maximum lift at the static attitude
+                                  # (cl / cl_max of the linear lift; normalised per 0.02)
+
+``min_clearance_mm`` covers the lowest point of the car: the floor edge and the wings (a front wing
+ahead of the front axle drops more than the axle under braking, its tip further when the body rolls).
 """
 
 from __future__ import annotations
@@ -46,6 +51,18 @@ from ..vehicle import G, VehicleModel
 from .cornering import braking_sweep, cornering_sweep
 from .energy import endurance_energy
 from .events import SKIDPAD_RADIUS
+
+
+def max_stall_ratio(car: VehicleModel) -> float | None:
+    """Most loaded wing element over its maximum lift at the static attitude (>= 1: stalled); None without wings.
+
+    Per element for element-model wings, the effective aoa over the max-lift aoa for CFD-section wings."""
+    vals = []
+    for c in car.aero.components:
+        dev = getattr(c, "dev", None)
+        if dev is not None and hasattr(dev, "stall_ratio"):
+            vals.append(float(dev.stall_ratio()))
+    return max(vals) if vals else None
 
 
 def _resolve(path: str | Path, base_dir: str | Path) -> Path:
@@ -212,7 +229,7 @@ class Objective:
         usi = corner["understeer_index"]
         usi = usi[np.isfinite(usi)]
         f_front, f_rear = car.ride_frequencies()
-        return {
+        out = {
             "min_clearance_mm": float(min(corner["clearance_mm"].min(), brake["clearance_mm"].min())),
             "max_roll_deg": float(np.abs(corner["roll_deg"]).max()),
             "understeer_index_min": float(usi.min()) if usi.size else float("nan"),
@@ -220,6 +237,10 @@ class Objective:
             "ride_freq_front_hz": f_front,
             "ride_freq_rear_hz": f_rear,
         }
+        stall = max_stall_ratio(car)
+        if stall is not None:
+            out["max_stall_ratio"] = stall
+        return out
 
     def _apply_constraints(self, ev: Evaluation) -> None:
         c, m, viol = self.constraints, ev.metrics, ev.violations
@@ -245,4 +266,6 @@ class Objective:
                 viol["battery_energy"] = (m["endurance_flat_out_kWh"] - (usable - self.energy_margin_kWh)) / 0.1
         if "cooling_margin_kW" in c and "cooling_margin_kW" in m:
             viol["cooling"] = (float(c["cooling_margin_kW"]) - m["cooling_margin_kW"]) / 0.5
+        if c.get("max_stall_ratio") is not None and "max_stall_ratio" in m:
+            viol["stall"] = (m["max_stall_ratio"] - float(c["max_stall_ratio"])) / 0.02
         ev.penalty = self.penalty_weight * sum(max(v, 0.0) ** 2 for v in viol.values())

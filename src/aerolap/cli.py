@@ -604,7 +604,8 @@ def cmd_auto_aero(args) -> int:
                          distance_km=args.distance_km, understeer=us, fixed=fixed, design_bounds=bounds,
                          options=not args.no_options, max_evals=args.max_evals, max_vars=args.max_vars,
                          min_clearance_mm=args.min_clearance_mm, cooling_margin_kW=args.cooling_margin_kw,
-                         dry_run=args.dry_run)
+                         max_stall_ratio=args.max_stall_ratio, screen_tol=args.screen_tol,
+                         polish_evals=args.polish_evals, dry_run=args.dry_run)
     print("\n" + res.text)
     _write(res.out_dir / "auto_aero.txt", res.text)
     print(f"\nwritten: {res.out_dir}/auto_aero.txt" + ("" if args.dry_run else ", auto_aero.png, optimized_vehicle.yaml"))
@@ -946,10 +947,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--bounds", action="append", metavar="NAME=lo,hi", help="range of a parameter (or pattern)")
     sp.add_argument("--no-options", action="store_true", help="keep every on/off option as it is")
     sp.add_argument("--understeer", default="1.0,1.3", help="allowed understeer index lo,hi ('' = none)")
-    sp.add_argument("--min-clearance-mm", type=float)
+    sp.add_argument("--min-clearance-mm", type=float, help="lowest point of the car (floor edge or wing) [mm]")
     sp.add_argument("--cooling-margin-kw", type=float, help="radiators must reject the heat + this margin")
+    sp.add_argument("--max-stall-ratio", type=float,
+                    help="every wing element below this share of its maximum lift (static), e.g. 1.0 = not stalled")
     sp.add_argument("--max-evals", type=int, default=300, help="search evaluations (coarse envelope)")
     sp.add_argument("--max-vars", type=int, default=24, help="search at most this many of the most important variables")
+    sp.add_argument("--screen-tol", type=float, default=0.02,
+                    help="search the variables worth at least this share of the most important one")
+    sp.add_argument("--polish-evals", type=int, default=60,
+                    help="evaluations of the final search with the fine envelope (0 = off)")
     sp.add_argument("--dry-run", action="store_true", help="only list the design space (free / kept, ranges)")
     sp.set_defaults(func=cmd_auto_aero)
 

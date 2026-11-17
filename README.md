@@ -141,7 +141,7 @@ aerolap optimize data/optimize/cornering_setup.yaml
 | `energy-strategy VEHICLE TRACK` | **에너지 최적 내구 주행**(동적 계획법): 같은 배터리 에너지로 리프트 앤 코스트·가속 조절 vs 출력 캡, 코스팅 지점 (`--target-kwh`, `--dv`) | `energy_strategy.txt`, `.png`, `lift_points.csv`, `trace_optimal.csv` |
 | `import-track FILE` | Assetto Corsa AI 라인(`fast_lane.ai`)·OptimumLap 트랙(`.oltra`)을 트랙 CSV로 (`--cutoff 10`, `--smooth 15`, `--reverse`) | 트랙 CSV |
 | `aero-split VEHICLE TRACK` | 공력 장치별 최적 설정: 윙 메인 받음각·플랩 각, 사이드포드 출구 면적 (개별 스윕 + 동시 최적화, `--objective endurance_time`) | `aero_split.txt`, `aero_split.png`, `optimized_vehicle.yaml` |
-| `auto-aero VEHICLE TRACK` | **공력 패키지 전체 자동 최적화**: 보전(`--fix`)한 것 외의 모든 공력 파라미터(각도·슬롯·코드·스팬·위치·라디에이터)와 장치·플랩 on/off 옵션을 함께 최적화 (기본 목적: 배터리 한계 내구 시간, `--dry-run`: 설계 공간만) | `auto_aero.txt`, `auto_aero.png`, `optimized_vehicle.yaml` |
+| `auto-aero VEHICLE TRACK` | **공력 패키지 전체 자동 최적화**: 보전(`--fix`)한 것 외의 모든 공력 파라미터(각도·슬롯·코드·스팬·위치·라디에이터)와 장치·플랩 on/off 옵션을 함께 최적화 (기본 목적: 배터리 한계 내구 시간, `--dry-run`: 설계 공간만, `--max-stall-ratio 1.0`: 실속 없는 엘리먼트, `--polish-evals`: 마지막 정밀(fine) 탐색 횟수, 기본 60) | `auto_aero.txt`, `auto_aero.png`, `optimized_vehicle.yaml` |
 | `cfd-plan VEHICLE --component front` | 윙의 현재(최적) 엘리먼트 값 주변의 다음 AERO_AUTOMATION 배치 (`project.toml` + `cases.csv`) | `project.toml`, `cases.csv` |
 | `aero-exchange VEHICLE TRACK` | 공력 교환비: ClA·CdA·밸런스·질량·장치 1단위의 랩/내구 값어치 (`--objective endurance_time`) | `aero_exchange.txt`, `.png` |
 | `rank-sections VEHICLE TRACK SUMMARY.csv` | AERO_AUTOMATION 2D 단면들을 앞/뒤 윙에 달아 랩·내구 시간으로 순위 (`--component rear`, `--objective endurance_time`) | `section_rank.txt`, `.png`, `best_vehicle.yaml` |

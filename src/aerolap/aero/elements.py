@@ -27,8 +27,9 @@ it into the 3-D wing with the same lifting-line / ground-effect path as 2-D CFD 
 * stall per element (smooth roll-over at ``cl_max``, drop past it): a too-large flap angle
   separates the flap, a too-large aoa stalls the main element,
 * drag: profile drag per element (thickness, lift), separation drag past stall, slot drag,
-* ground effect (when the wing runs close to the ground): ``1 + 0.16 / sqrt(h / c_main)``,
-  ground stall below 10 % of the main chord and an earlier stall close to the ground.
+* ground effect (when the wing runs close to the ground): ``1 + 0.16 / sqrt(h / c_main)`` down to the
+  maximum at ``h / c_main = 0.1``, below it ground stall ``x (1 - 1.4 (1 - h / h_peak)^2)`` (force
+  reduction), and an earlier stall close to the ground for a heavily loaded main element.
 
 The numbers are a physically shaped engineering model, not CFD: use them to compare element
 angles / gaps and to set up the car, and replace them with AERO_AUTOMATION results
@@ -48,6 +49,11 @@ AOA_K_FLAP = 0.6  # share of the angle of attack a flap sees
 GAP_BEST, GAP_WIDTH = 0.035, 0.025  # per main chord
 OVERLAP_BEST, OVERLAP_WIDTH = 0.02, 0.03
 AOA_GRID = np.arange(-15.0, 30.0001, 0.5)
+# ground effect: maximum downforce at h / c_main = 0.1; closer to the ground the suction-surface boundary layer
+# separates and the downforce falls (force reduction; Zerihan & Zhang, J. Aircraft 37(6) 2000: maximum near
+# h/c 0.08-0.1, about 13 % lower at 0.7 x that height -> 1 - 1.4 (1 - h/h_peak)^2)
+GROUND_PEAK_HC = 0.10
+GROUND_DROP = 1.4
 
 
 def naca4(code: str) -> tuple[float, float]:
@@ -131,8 +137,9 @@ class ElementSection:
 
     def _ground(self, h_mm, x_main):
         hc = np.maximum(np.asarray(h_mm, dtype=float), 1.0) / self.c0
-        g = 1.0 + 0.16 / np.sqrt(hc)
-        g = g * (1.0 - 2.5 * np.maximum(0.10 - hc, 0.0))  # ground stall
+        g = 1.0 + 0.16 / np.sqrt(np.maximum(hc, GROUND_PEAK_HC))  # rises towards the ground ...
+        # ... up to the maximum at GROUND_PEAK_HC, below it the force-reduction (ground stall) region
+        g = g * (1.0 - GROUND_DROP * np.maximum(1.0 - hc / GROUND_PEAK_HC, 0.0) ** 2)
         g = g * (1.0 - 0.6 * np.maximum(x_main - 0.9, 0.0) * np.sqrt(0.25 / hc))  # earlier stall near the ground
         return np.maximum(g, 0.2)
 
@@ -179,7 +186,8 @@ def element_polar(section: ElementSection, ground: bool, h_static: float):
     from .section_data import SectionPolar
 
     if ground:
-        hs = np.geomspace(0.05 * section.c0, max(8.0 * section.c0, 3.0 * h_static + 50.0), 60)
+        # down to 1 mm: under braking a front wing can run far below its static height (ground stall region)
+        hs = np.geomspace(1.0, max(8.0 * section.c0, 3.0 * h_static + 50.0), 90)
         a, h = np.meshgrid(AOA_GRID, hs, indexing="ij")
         cl, cd = section.coefficients(a, h)
     else:

@@ -13,9 +13,14 @@ Stages (all with the search accuracy = coarse envelope; ``max_evals`` is the tot
    current car. Repeated while a flip helps.
 2. **screen** - one step of every free variable: what each is worth, and which ones matter. The
    variables below ``screen_tol`` of the largest effect are left alone (``max_vars`` caps the count).
+   A variable counts by the larger of its relative effect on the penalised objective and on the
+   objective alone (otherwise a start car that violates a constraint would only search the few
+   variables that move the violation).
 3. **search** - Hooke-Jeeves pattern search over the remaining variables, most important first
    (coordinate steps with a parabolic fit, a pattern move after each improving pass, step halving).
-   The penalised objective is used, as in ``aerolap optimize``.
+   The penalised objective is used, as in ``aerolap optimize``. With ``polish_evals`` the search
+   continues from its best point with the fine envelope and small steps (the search accuracy
+   differs from the fine envelope by ~0.2 %, as much as the differences between good candidates).
 4. **check** - the start car and the best candidates again with the fine envelope; the best
    feasible one is the result. If nothing beats the start car, the start car is returned.
 
@@ -58,6 +63,7 @@ class Screened:
     step: float
     delta: float  # change of the penalised objective for the step
     used: bool = False
+    delta_obj: float = math.nan  # change of the objective itself (without the constraint penalty)
 
 
 @dataclass
@@ -96,10 +102,11 @@ class AutoAeroResult:
                              f"{'   <- taken' if t.accepted else ''}")
             lines.append("")
         if self.screen:
-            lines.append("what each free variable is worth (one step from the start, search accuracy; * = searched):")
-            for s in sorted(self.screen, key=lambda s: -abs(s.delta)):
+            lines.append("what each free variable is worth (one step from the start, search accuracy; * = searched;"
+                         " objective / with the constraint penalty):")
+            for s in sorted(self.screen, key=lambda s: -abs(s.delta_obj) if math.isfinite(s.delta_obj) else 0.0):
                 lines.append(f"  {'*' if s.used else ' '} {s.var.name:44s} {s.step:+9.3g} {s.var.unit:3s} -> "
-                             f"{s.delta:+9.4f} {self.unit}")
+                             f"{s.delta_obj:+9.4f} / {s.delta:+9.4f} {self.unit}")
             lines.append("")
         lines.append(f"{'parameter':44s} {'before':>10s} {'after':>10s} {'range':>22s}")
         lines.append("-" * 90)
@@ -135,6 +142,29 @@ def _table(cfg: dict) -> str:
                            geometry_from_cfg(cfg))
 
 
+def select_screened(screened: list[Screened], max_vars: int, screen_tol: float) -> list[Screened]:
+    """The variables to search, most important first (sets ``used``).
+
+    Importance = the larger of the relative effects on the penalised objective and on the objective alone:
+    when the start car violates a constraint, the few variables that move the violation get a penalty change
+    so large that, on the penalised objective alone, every variable that only moves the objective would fall
+    below ``screen_tol`` and never be searched."""
+    top = max((abs(s.delta) for s in screened if math.isfinite(s.delta)), default=0.0)
+    top_obj = max((abs(s.delta_obj) for s in screened if math.isfinite(s.delta_obj)), default=0.0)
+
+    def score(s: Screened) -> float:
+        a = abs(s.delta) / top if top > 0 and math.isfinite(s.delta) else 0.0
+        b = abs(s.delta_obj) / top_obj if top_obj > 0 and math.isfinite(s.delta_obj) else 0.0
+        return max(a, b)
+
+    ranked = sorted(screened, key=lambda s: -score(s))
+    for s in ranked:
+        s.used = False
+    for s in ranked[:max_vars]:
+        s.used = score(s) > 0 and score(s) >= screen_tol
+    return [s for s in ranked if s.used]
+
+
 def _cost(ev: Evaluation) -> float:
     return ev.total if math.isfinite(ev.total) else 1e9
 
@@ -155,12 +185,15 @@ class _Search:
         return np.array([np.clip((float(get_path(cfg, v.path)) - v.lo) / (v.hi - v.lo), 0.0, 1.0) for v in self.vars])
 
     def __call__(self, u) -> float:
+        return _cost(self.evaluation(u))
+
+    def evaluation(self, u) -> Evaluation:
         over = self.values(u)
         key = tuple(round(x, 9) for x in over.values())
         if key not in self.cache:
             self.cache[key] = self.p.evaluate(with_overrides(self.cfg, over, "공력 전체 자동 최적화"), self.stage)
             self.points.append((over, self.cache[key]))
-        return _cost(self.cache[key])
+        return self.cache[key]
 
     def best(self) -> tuple[dict, Evaluation]:
         return min(self.points, key=lambda c: (not c[1].feasible, _cost(c[1])))
@@ -263,7 +296,8 @@ class _Run:
 def auto_aero(cfg: dict, objective_spec: dict, base_dir: str | Path = ".", constraints: dict | None = None,
               fixed: list[str] | None = None, bounds: dict | None = None, options: bool = True,
               max_evals: int = 300, max_vars: int = 24, option_evals: int = 10, screen_tol: float = 0.02,
-              opts: SolverOptions | None = None, n_refine: int = 3, progress=None) -> AutoAeroResult:
+              opts: SolverOptions | None = None, n_refine: int = 3, progress=None,
+              polish_evals: int = 0) -> AutoAeroResult:
     """Optimise every aero parameter / option of ``cfg`` that is not kept (``fixed`` patterns,
     ``aero.design.fixed``). See the module text for the stages; ``max_evals`` is the search budget."""
     if not ((cfg.get("aero") or {}).get("components")):
@@ -335,7 +369,8 @@ def auto_aero(cfg: dict, objective_spec: dict, base_dir: str | Path = ".", const
     free = space.free
     base_s = _Search(run, work, free, "screen")
     u0 = base_s.unit()
-    f0 = base_s(u0)
+    e0 = base_s.evaluation(u0)
+    f0 = _cost(e0)
     screened: list[Screened] = []
     if run.left < len(free):
         run.say(f"budget: screening the {len(free)} free variables takes more than the {run.left} evaluations left "
@@ -343,17 +378,29 @@ def auto_aero(cfg: dict, objective_spec: dict, base_dir: str | Path = ".", const
     for i, v in enumerate(free):
         u = u0.copy()
         u[i] = u0[i] + 0.1 if u0[i] + 0.1 <= 1.0 else u0[i] - 0.1
-        screened.append(Screened(v, (u[i] - u0[i]) * (v.hi - v.lo), base_s(u) - f0))
-    top = max((abs(s.delta) for s in screened), default=0.0)
-    ranked = sorted(screened, key=lambda s: -abs(s.delta))
-    for s in ranked[:max_vars]:
-        s.used = top > 0 and abs(s.delta) >= screen_tol * top
-    used = [s for s in ranked if s.used]
+        e = base_s.evaluation(u)
+        screened.append(Screened(v, (u[i] - u0[i]) * (v.hi - v.lo), _cost(e) - f0, delta_obj=e.value - e0.value))
+    used = select_screened(screened, max_vars, screen_tol)
 
     # ---- 3. search
     main = _Search(run, work, [s.var for s in used], "search")
     if used and run.left > 0:
         hooke_jeeves(main, main.unit(), lambda: run.left <= 0)
+
+    # ---- 3b. polish: the same pattern search with the fine envelope (the search accuracy differs from the
+    # fine envelope by ~0.2 %, as much as the differences between the best candidates), from the best point
+    polish_pts: list[tuple[dict, Evaluation]] = []
+    if used and polish_evals > 0:
+        run_f = _Run(obj_fine, int(polish_evals), progress)
+        start_over = (main.best() if main.points else base_s.best())[0]
+        pol = _Search(run_f, work, [s.var for s in used], "polish")
+        u_start = pol.unit(with_overrides(work, start_over, "공력 전체 자동 최적화 - 정밀 탐색 시작점"))
+        run.say(f"polish: {len(used)} variables with the fine envelope (max {int(polish_evals)} evaluations)")
+        hooke_jeeves(pol, u_start, lambda: run_f.left <= 0, step=0.04, min_step=0.004)
+        polish_pts = list(pol.points)
+        for n, stage, val, tot, ok in run_f.history:
+            run.history.append((run.n + n, stage, val, tot, ok))
+        run.n += run_f.n
 
     # ---- 4. fine check
     cands: list[dict] = []
@@ -366,6 +413,10 @@ def auto_aero(cfg: dict, objective_spec: dict, base_dir: str | Path = ".", const
     best_search = pool[0][1] if pool else initial_search
     initial_eval = obj_fine(copy.deepcopy(cfg))
     finals = [(copy.deepcopy(cfg), initial_eval, None)]
+    if polish_pts:  # already fine-envelope values
+        over, ev = min(polish_pts, key=lambda c: (not c[1].feasible, _cost(c[1])))
+        finals.append((with_overrides(work, over, "공력 전체 자동 최적화 - 정밀 탐색"), ev, over))
+        run.say(f"polish best: {ev.value:.3f}{'' if ev.feasible else ' (violates)'}")
     for over in cands:
         c = with_overrides(work, over, "공력 전체 자동 최적화 - 정밀 재평가")
         try:

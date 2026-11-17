@@ -53,7 +53,7 @@ class VehicleState:
     camber: np.ndarray  # (4, ...) rad, wheel frame (negative = top towards chassis)
     fx_cap: np.ndarray  # (4, ...)
     fy_cap: np.ndarray  # (4, ...)
-    clearance: np.ndarray  # m, minimum floor clearance (front/rear axle, roll included)
+    clearance: np.ndarray  # m, lowest point of the car: floor (front/rear axle, roll) or a wing (heave, pitch, roll)
     alpha_f: np.ndarray  # rad
     alpha_r: np.ndarray
     steer: np.ndarray  # rad, road-wheel steer angle
@@ -71,6 +71,7 @@ class VehicleState:
     bottoming: np.ndarray
     wheel_lift: np.ndarray
     converged: np.ndarray = field(default=None)  # type: ignore[assignment]
+    wing_clearance: np.ndarray = field(default=None)  # type: ignore[assignment]  # m, lowest wing point (inf: no wing)
 
     @property
     def cla(self):
@@ -397,7 +398,7 @@ class VehicleModel:
     def make_state(self, v, ax, ay, mode, rh_f, rh_r, roll, yaw, cla_f, cla_r, cda, oor, df_f, df_r, drag,
                    fz, camber, wheel_lift, g) -> VehicleState:
         rh_f, rh_r = np.broadcast_arrays(rh_f, rh_r)
-        clearance = np.minimum(rh_f, rh_r) - self.floor_half_width * np.sin(np.abs(roll))
+        clearance, wing = self.ground_clearance(rh_f, rh_r, roll)
         pitch = ((rh_r - self.rear.static_ride_height) - (rh_f - self.front.static_ride_height)) / self.L
         bshape = g["utilization"].shape
         return VehicleState(
@@ -413,7 +414,18 @@ class VehicleModel:
             understeer_index=_b(g["understeer_index"], bshape), fx_drive=_b(g["f_drive"], bshape),
             fx_brake=_b(g["f_brake"], bshape), aero_out_of_range=_b(oor, bshape),
             bottoming=_b(clearance < self.bottoming_clearance, bshape), wheel_lift=_b(wheel_lift, bshape),
+            wing_clearance=_b(wing, bshape),
         )
+
+    def ground_clearance(self, rh_f, rh_r, roll):
+        """(lowest point of the car, lowest wing point) in m: the floor edge (ride heights, roll x floor
+        half width) or a wing (its height + heave and pitch at its position - a front wing ahead of the front
+        axle drops more than the axle under braking - minus span / 2 x sin roll). Nothing but the tyres may
+        touch the ground."""
+        floor = np.minimum(rh_f, rh_r) - self.floor_half_width * np.sin(np.abs(roll))
+        wing = np.asarray(self.aero.device_clearance(np.asarray(rh_f) * 1000.0, np.asarray(rh_r) * 1000.0,
+                                                     np.degrees(np.abs(roll))), dtype=float) / 1000.0
+        return np.minimum(floor, wing), wing + 0.0 * floor
 
     def evaluate(self, v, ax, ay, mode: int, rh_f, rh_r, roll, yaw):
         """One explicit evaluation of every subsystem for a given attitude.

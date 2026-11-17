@@ -75,6 +75,29 @@ class Geometry:
         dr = np.asarray(rh_r, dtype=float) - self.rh_r0
         return df + (dr - df) * (x_mm / self.wheelbase)
 
+    def pitch_change_deg(self, rh_f, rh_r):
+        """Body pitch relative to the static attitude, nose down positive (deg). A downforce wing turns with
+        the body, so its angle to the flow grows by this much under braking (front down, rear up)."""
+        df = np.asarray(rh_f, dtype=float) - self.rh_f0
+        dr = np.asarray(rh_r, dtype=float) - self.rh_r0
+        return np.degrees(np.arctan((dr - df) / self.wheelbase))
+
+
+PITCH_GRID = np.arange(-4.0, 4.0001, 0.25)  # deg, pitch change of the wing angle covered by the 3-D tables
+
+
+def _bilinear(xg, yg, tables, x, y):
+    """Bilinear lookup of each ``z[len(xg), len(yg)]`` in ``tables`` at (x, y), clamped to the grid (one index
+    search for all tables)."""
+    x = np.clip(np.asarray(x, dtype=float), xg[0], xg[-1])
+    y = np.clip(np.asarray(y, dtype=float), yg[0], yg[-1])
+    i = np.clip(np.searchsorted(xg, x, side="right") - 1, 0, len(xg) - 2)
+    j = np.clip(np.searchsorted(yg, y, side="right") - 1, 0, len(yg) - 2)
+    tx = (x - xg[i]) / (xg[i + 1] - xg[i])
+    ty = (y - yg[j]) / (yg[j + 1] - yg[j])
+    w00, w10, w01, w11 = (1 - tx) * (1 - ty), tx * (1 - ty), (1 - tx) * ty, tx * ty
+    return [w00 * z[i, j] + w10 * z[i + 1, j] + w01 * z[i, j + 1] + w11 * z[i + 1, j + 1] for z in tables]
+
 
 def _soft_stall(cl_lin, cl_max):
     """Linear up to 0.85 cl_max, smooth roll-over to cl_max, then a drop past the stall."""
@@ -199,47 +222,54 @@ class Wing:
             return 1.0 if a_eff >= a_max else max(0.0, 1.0 - (a_max - a_eff) / 10.0)
         return (self.cl0 + self.lift_slope * math.radians(self.aoa)) / self.cl_max
 
-    def _section_curve(self, h):
-        """3-D CL, CD of the section at this wing's angle (lifting-line fixed point) at clearance(s) h."""
+    def _section_curve(self, h, dalpha=0.0):
+        """3-D CL, CD of the section (lifting-line fixed point) at clearance(s) h and wing angle aoa + dalpha."""
         sec = self.section
         k = math.pi * self.e * self.ar_eff
-        cl = self.cl_factor * sec.cl_at(np.full(np.shape(h) if h is not None else (), self.aoa), h, self.section_speed)
+        shape = np.broadcast(np.asarray(0.0 if h is None else h), np.asarray(dalpha)).shape
+        aoa = np.broadcast_to(self.aoa + np.asarray(dalpha, dtype=float), shape)
+        if h is not None:
+            h = np.broadcast_to(np.asarray(h, dtype=float), shape)
+        cl = self.cl_factor * sec.cl_at(aoa, h, self.section_speed)
         for _ in range(40):  # induced angle from the 3-D lift (relaxed fixed point)
-            a_eff = self.aoa - np.degrees(cl / k)
+            a_eff = aoa - np.degrees(cl / k)
             new = 0.5 * cl + 0.5 * self.cl_factor * sec.cl_at(a_eff, h, self.section_speed)
             done = np.max(np.abs(new - cl)) < 1e-7
             cl = new
             if done:
                 break
-        a_eff = self.aoa - np.degrees(cl / k)
+        a_eff = aoa - np.degrees(cl / k)
         return cl, sec.cd_at(a_eff, h, self.section_speed) + self.cd_add + cl ** 2 / k
 
     def _section_table(self):
-        """Pre-computed (h grid, CL, CD) - the angle does not change during a lap."""
+        """Pre-computed (h grid, CL, CD) over the pitch change of the wing angle (PITCH_GRID) and, in ground
+        effect, the clearance (geometric grid: fine close to the ground, where the curve bends)."""
         key = (self.aoa, self.section_speed, self.cl_factor, self.cd_add, self.ar_eff, self.e)
         if getattr(self, "_tab_key", None) != key:
             if self.section.has_ground:
                 hs = self.section.heights
-                grid = np.linspace(min(hs[0], 1.0), hs[-1] + 0.5 * (hs[-1] - hs[0]), 241)
-                cl, cd = self._section_curve(grid)
+                grid = np.geomspace(max(min(hs[0], 1.0), 0.5), hs[-1] + 0.5 * (hs[-1] - hs[0]), 241)
+                cl, cd = self._section_curve(grid[None, :], PITCH_GRID[:, None])
             else:
                 grid = None
-                cl, cd = (float(x) for x in self._section_curve(None))
-            self._tab, self._tab_key = (grid, cl, cd), key
+                cl, cd = self._section_curve(None, PITCH_GRID)
+            self._tab, self._tab_key = (grid, np.asarray(cl, dtype=float), np.asarray(cd, dtype=float)), key
         return self._tab
 
     def _section_coefficients(self, geo: Geometry, rh_f, rh_r, roll_deg, yaw_deg):
-        """2-D CFD section + lifting-line correction: alpha_eff = alpha - CL / (pi e AR), CDi = CL^2 / (pi e AR)."""
+        """2-D CFD section + lifting-line correction: alpha_eff = alpha - CL / (pi e AR), CDi = CL^2 / (pi e AR).
+
+        The wing turns with the car: its angle to the flow is ``aoa + pitch change`` (nose down = more)."""
         shape = np.broadcast(np.asarray(rh_f), np.asarray(rh_r), np.asarray(roll_deg), np.asarray(yaw_deg)).shape
         grid, cl_t, cd_t = self._section_table()
-        if grid is None:  # free stream (rear wing): independent of the ride heights
-            cl, cd = np.full(shape, cl_t), np.full(shape, cd_t)
+        da = np.broadcast_to(geo.pitch_change_deg(rh_f, rh_r), shape)
+        if grid is None:  # free stream (rear wing): only the pitch matters
+            cl, cd = np.interp(da, PITCH_GRID, cl_t), np.interp(da, PITCH_GRID, cd_t)
         else:
             h = self.height + geo.local_change(self.x, rh_f, rh_r)
             dz = 500.0 * self.span * np.sin(np.radians(np.abs(roll_deg)))  # the two tips
-            lo, hi = np.broadcast_to(h - dz, shape), np.broadcast_to(h + dz, shape)
-            cl = 0.5 * (np.interp(lo, grid, cl_t) + np.interp(hi, grid, cl_t))
-            cd = 0.5 * (np.interp(lo, grid, cd_t) + np.interp(hi, grid, cd_t))
+            both = np.stack(np.broadcast_arrays(h - dz, h + dz, np.zeros(shape)))[:2]  # the two tips
+            cl, cd = (0.5 * (t[0] + t[1]) for t in _bilinear(PITCH_GRID, grid, (cl_t, cd_t), np.stack((da, da)), both))
         cy = np.cos(np.radians(yaw_deg)) ** 2
         k = math.pi * self.e * self.ar_eff
         cl_y = cl * cy
@@ -261,8 +291,8 @@ class Wing:
         """ClA, CdA (m^2) at the given attitude (arrays broadcast)."""
         if self.section is not None:
             return self._section_coefficients(geo, rh_f, rh_r, roll_deg, yaw_deg)
-        alpha = math.radians(self.aoa)
-        cl, over = _soft_stall(self.cl0 + self.lift_slope * alpha, self.cl_max)
+        aoa = self.aoa + geo.pitch_change_deg(rh_f, rh_r)  # the wing turns with the body
+        cl, over = _soft_stall(self.cl0 + self.lift_slope * np.radians(aoa), self.cl_max)
         cl = cl * np.ones(np.broadcast(np.asarray(rh_f), np.asarray(rh_r), np.asarray(roll_deg)).shape)
         if self.ground_effect:
             h = self.height + geo.local_change(self.x, rh_f, rh_r)
@@ -270,9 +300,14 @@ class Wing:
             g = 0.5 * (self._ground(h - dz) + self._ground(h + dz))
             cl = cl * g
         cl = cl * np.cos(np.radians(yaw_deg)) ** 2
-        cd = (self.cd0 * (1.0 + (self.aoa / 15.0) ** 2) + 0.5 * over ** 2
+        cd = (self.cd0 * (1.0 + (aoa / 15.0) ** 2) + 0.5 * over ** 2
               + cl ** 2 / (math.pi * self.e * self.ar_eff))
         return cl * self.area, cd * self.area
+
+    def lowest_point_mm(self, geo: Geometry, rh_f, rh_r, roll_deg):
+        """Ground clearance of the wing's lowest point (the lower tip when the body rolls), mm."""
+        h = self.height + geo.local_change(self.x, rh_f, rh_r)
+        return h - 500.0 * self.span * np.sin(np.radians(np.abs(roll_deg)))
 
     def front_share(self, geo: Geometry) -> float:
         return self.cop_front if self.cop_front is not None else 1.0 - self.x / geo.wheelbase
